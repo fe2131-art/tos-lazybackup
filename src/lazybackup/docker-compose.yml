@@ -1,0 +1,238 @@
+# ============================================================
+# lazybackup (LazyBackup) v0.11.0 for TOS 7 (#1134)
+# - Upstream: https://github.com/Ceneka/lazybackup
+#   (MIT; LICENSE at the release tag v0.11.0: 1,068 B,
+#   sha256 862c72623c90cb2495e3a3f7c4c14f856f3b453bb5f91720f2c86c144a8ccd32,
+#   the canonical MIT text. No carve-out, no commercial
+#   licence. See research/terramaster-apps-1134.md section 2.)
+# - Image: ceneka/lazybackup:v0.11.0 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-30:
+#   amd64 118,226,810 B
+#   sha256:1c003ca872f3d9e2f1df1bfa2bc88c82c1c594f594d40a84d2a21dffaa604050,
+#   arm64 114,937,507 B
+#   sha256:03087a4c53093061445f06f58440880c85461c4b2a8a7182edbd3859cd63e12e;
+#   manifest index sha256:d97689e2f59f04ef55af5d3f860b0b99dd7303818253c48552230b69c5bea224.
+#   The version tag v0.11.0 is pinned; latest is the same
+#   2026-12-28 build. The image config (both arches) says
+#   User null (root default), WorkingDir "/app",
+#   Entrypoint ["/usr/local/bin/docker-entrypoint.sh"]
+#   (Bun's own: argument completion + exec only, no user
+#   switch, no /etc writes), Cmd ["bun", "server.js"],
+#   ExposedPorts 3000/tcp only, Volumes none,
+#   HEALTHCHECK curl -fsS http://127.0.0.1:3000/api/health
+#   (interval 30s, timeout 10s, start-period 10m, retries
+#   3), Env NODE_ENV=production, HOSTNAME=0.0.0.0.
+#   Labels are Bun base-image labels only (title "bun",
+#   version "1.4.5-alpine", licenses "NOASSERTION"); the
+#   licence is judged from the repo LICENSE text, not the
+#   labels. Base image creates user bun uid 1000
+#   (addgroup -g 1000 bun && adduser -u 1000 -G bun).
+#   Hub lists only 2 tags (latest + v0.11.0); the pool's
+#   "56 tags" is the GHCR tag count. v0.11.0 is the semver
+#   max on both registries, and the Hub image is
+#   byte-identical to the author's GHCR image (per-arch
+#   manifest digests match exactly; mirror-docker-hub.yml
+#   copies GHCR -> Hub without rebuilding). The
+#   third-party mirror philgoud/lazybackup v1.6.2 (amd64
+#   only) is NOT used.
+# - License: MIT (AppSpec license_name).
+# - Single container, ONE published port: Web UI on 3000
+#   inside, 19749 on the NAS (coordinator's allocation for
+#   #1134). The x-app-meta web port is 19749, the review
+#   entry.
+# - Non-root: the image runs as root by default (no USER).
+#   This package makes it explicit with user "1000:1000"
+#   (the bun user uid 1000 in the image). No
+#   root_exemption is needed: root is avoided, so V1 does
+#   not apply. cap_add is not needed (no privileged ports,
+#   no capabilities). The stock entrypoint only execs
+#   (see above), so the wrapper reuses it instead of
+#   reimplementing it.
+# - No default password: the panel starts unlocked and the
+#   first visitor sets an app password (Argon2id, min 12
+#   chars; POST /api/auth/setup). Until then anyone on the
+#   LAN can complete first-run setup (upstream's own
+#   warning, in the setup route source and the README).
+#   The .lang and Remarks say to set the password right
+#   after first start, and that skipping setup leaves the
+#   instance unauthenticated. No literal secret is in
+#   this file (F10). The password hash lives in SQLite
+#   (/app/data/data.db, mode 600). Passkeys are optional.
+# - D18 fallback (live dir): if the TOS review lab creates
+#   appdata root-owned, uid 1000 cannot write /app/data
+#   or /backups and the server dies at database creation.
+#   The wrapper therefore probes writability of each
+#   mount with a touch probe and, when one fails,
+#   redirects ONLY that mount via the drive path to a live
+#   dir under /tmp (D18; data in the live dir does not
+#   survive a container recreation and a fallback start
+#   has an empty backup store -- only data.db and
+#   ssh_known_hosts are imported). On a normal install the
+#   mounts are writable and the fallback never fires.
+#   This design differs from the Tile38 -2 / Pluton -2 /
+#   GOFF -3 live-dir fallbacks (per-mount switch + DB file
+#   only, no backup data copied), but it is still Phase C's
+#   decision point in the boot check: if the fallback
+#   itself breaks startup, redesign before submitting --
+#   the same implementation is NOT reused unverified
+#   (Tile38/Pluton/GOFF lesson).
+# - Volumes: two mounts, both under the TOS appdata tree.
+#   /app/data holds data.db (+ -wal/-shm), ssh_known_hosts
+#   and cache/ (git-mirrors, dedup-index). /backups holds
+#   backup destinations. The SAME appdata backups
+#   directory is mounted at /backups AND /app/backups,
+#   exactly as upstream's compose does: without
+#   BACKUP_STORAGE_PATH, backups land in /app/backups
+#   inside the container and are lost on recreate.
+#   /root/.ssh is NOT mounted: generated SSH keys live in
+#   the DB, and uid 1000 cannot read /root/.ssh. Keys are
+#   generated in the app (Connections -> Servers, or
+#   Settings -> SSH keys).
+# - Update check disabled by this package
+#   (DISABLE_UPDATE_CHECK=true): the server contacts no
+#   external service by default; no telemetry, no
+#   analytics (upstream .env.example says so, and the
+#   check-update source contacts only api.github.com and
+#   raw.githubusercontent.com). SSH servers, S3
+#   destinations, webhooks and Bro Space peers are
+#   configured by the user and only contacted when used.
+# - Same-host Docker volume / DB dumps need the host added
+#   as an SSH server: the image has no Docker CLI and no
+#   pg_dump/mysqldump (upstream docs + README). This is a
+#   known limitation, not a blocker. docker.sock is NOT
+#   mounted (upstream warns the socket is host-root, and
+#   the socket alone is not enough without a Docker CLI).
+# - AUTH_COOKIE_SECURE is left unset (plain HTTP on a
+#   trusted LAN; setting it would drop the session cookie
+#   on HTTP). AUTH_TRUST_PROXY / AUTH_PUBLIC_URL are not
+#   set (no reverse proxy in this package).
+# - Healthcheck: the image ships one (curl /api/health,
+#   start-period 10m). The compose repeats the same
+#   upstream probe explicitly (curl -fsS
+#   http://127.0.0.1:3000/api/health) so the verify gate
+#   sees a real probe. Not a --version probe. curl is in
+#   the image. start_period 300s covers first-start
+#   migration of an empty DB; the boot check measures the
+#   real time to healthy and 300s is adjusted here if it
+#   proves wrong.
+# - read_only is NOT set (not a TOS package requirement;
+#   the app writes its state to /app/data by design).
+# - stop_grace_period 30s (Next.js standalone shutdown is
+#   normally a few seconds. The boot check measures the
+#   real shutdown time and 30s is raised here if it proves
+#   too short).
+# - Test-port override (harness only): LAZYBACKUP_PORT
+#   defaults to 3000. The boot check sets it to a test
+#   port (19092). The package itself never sets it.
+# - Ports note (allocation): host 19749 is the
+#   coordinator's allocation for #1134 (inventory file
+#   20261230aw: next allocation #1136+, port 19751+). The
+#   3-point port match (compose / .lang / research) is a
+#   verify gate.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: ceneka/lazybackup:v0.11.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    stop_grace_period: 30s
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      - HOME=/home/bun
+      - HOSTNAME=0.0.0.0
+      - DATABASE_URL=file:/app/data/data.db
+      - BACKUP_STORAGE_PATH=/backups
+      - DISABLE_UPDATE_CHECK=true
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/app/data
+      - /Volume1/DockerAppData/__APP_ID__/backups:/backups
+      - /Volume1/DockerAppData/__APP_ID__/backups:/app/backups
+    ports:
+      - "19749:3000"
+    # Wrapper entrypoint (sh -c: the image is Alpine, so
+    # /bin/sh exists; there is no tini in the image).
+    # It (1) touch-probes writability of /app/data and
+    # /backups separately, (2) when a mount is not
+    # writable, redirects ONLY that mount via the drive
+    # path to a live dir under /tmp (D18; data in the live
+    # dir does not survive a container recreation and a
+    # fallback start has an empty backup store -- only
+    # data.db (+ -wal/-shm) and ssh_known_hosts are
+    # imported), importing readable existing files
+    # file-by-file with chmod 600 right after the copy
+    # (no `cp -a` of a directory, so the 2026-12-20 mode
+    # trap cannot fire), (3) records the effective
+    # DATABASE_URL and BACKUP_STORAGE_PATH in
+    # /tmp/lazybackup-dirs for diagnostics, (4) exports
+    # DATABASE_URL and BACKUP_STORAGE_PATH pointing at the
+    # effective directories (LAZYBACKUP_KNOWN_HOSTS,
+    # GIT_MIRROR_CACHE_DIR and DEDUP_INDEX_CACHE_DIR stay
+    # unset so they follow DATABASE_URL to the effective
+    # datadir), and exports PORT (LAZYBACKUP_PORT, harness
+    # only; default 3000), (5) then execs the stock Bun
+    # entrypoint (/usr/local/bin/docker-entrypoint.sh) with
+    # `bun server.js` (the stock CMD). No sed is used in
+    # the
+    # wrapper (the YAML double-quoted-scalar sed `a\\`
+    # trap of 2026-12-27 cannot fire).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        # WRAPPER-BEGIN
+        DATA_DIR="/app/data"
+        BACKUP_DIR="/backups"
+        LIVE_BASE="/tmp/lazybackup-live"
+        PORT="${LAZYBACKUP_PORT:-3000}"
+        if touch "$DATA_DIR/.lazybackup-write-probe" 2>/dev/null; then
+          rm -f "$DATA_DIR/.lazybackup-write-probe"
+        else
+          echo "[lazybackup-wrapper] WARNING: /app/data is not writable (TOS appdata root-owned?); using live dir /tmp/lazybackup-live/data -- database and settings stored there will NOT survive a container recreation" >&2
+          mkdir -p "$LIVE_BASE/data"
+          for f in data.db data.db-wal data.db-shm ssh_known_hosts; do
+            if [ -f "$DATA_DIR/$f" ] && [ -r "$DATA_DIR/$f" ]; then
+              cp "$DATA_DIR/$f" "$LIVE_BASE/data/$f" 2>/dev/null && chmod 600 "$LIVE_BASE/data/$f" 2>/dev/null || echo "[lazybackup-wrapper] WARNING: could not import $DATA_DIR/$f" >&2
+            elif [ -f "$DATA_DIR/$f" ]; then
+              echo "[lazybackup-wrapper] WARNING: $DATA_DIR/$f exists but is not readable -- starting with a fresh database for this start" >&2
+            fi
+          done
+          chmod -R u+w "$LIVE_BASE/data" 2>/dev/null
+          DATA_DIR="$LIVE_BASE/data"
+        fi
+        if touch "$BACKUP_DIR/.lazybackup-write-probe" 2>/dev/null; then
+          rm -f "$BACKUP_DIR/.lazybackup-write-probe"
+        else
+          echo "[lazybackup-wrapper] WARNING: /backups is not writable (TOS appdata root-owned?); using live dir /tmp/lazybackup-live/backups -- backups stored there will NOT survive a container recreation and this start has an empty backup store" >&2
+          mkdir -p "$LIVE_BASE/backups"
+          chmod -R u+w "$LIVE_BASE/backups" 2>/dev/null
+          BACKUP_DIR="$LIVE_BASE/backups"
+        fi
+        echo "DATABASE_URL=file:$DATA_DIR/data.db" > /tmp/lazybackup-dirs
+        echo "BACKUP_STORAGE_PATH=$BACKUP_DIR" >> /tmp/lazybackup-dirs
+        export DATABASE_URL="file:$DATA_DIR/data.db"
+        export BACKUP_STORAGE_PATH="$BACKUP_DIR"
+        export PORT="$PORT"
+        # bun resolves the relative server.js against the cwd; the
+        # image WORKDIR is /app, but a chroot lands in / so cd
+        # explicitly (no-op in the container, required in chroot).
+        cd /app
+        exec /usr/local/bin/docker-entrypoint.sh bun server.js
+        # WRAPPER-END
+    # Healthcheck: the upstream probe (also the image's
+    # built-in HEALTHCHECK). It probes /api/health and
+    # exits 0 when the DB answers, 1 otherwise. Not a
+    # --version probe. curl is in the image.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+
+x-app-meta:
+  web:
+    port: 19749
+    protocol: http
